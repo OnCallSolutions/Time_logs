@@ -1,9 +1,10 @@
 import { render,screen,within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach,expect,it,vi } from "vitest"
+import { afterEach,beforeEach,expect,it,vi } from "vitest"
 import { TimesheetPeriodLanding } from "./timesheet-period-landing"
 
-afterEach(()=>vi.unstubAllGlobals())
+beforeEach(()=>{vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-10-17T12:00:00.000Z"))})
+afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers()})
 
 it("shows selectable current and archived periods before raw entries",async()=>{
   const onSelect=vi.fn()

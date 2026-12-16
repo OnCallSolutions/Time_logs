@@ -1,5 +1,5 @@
 /** Protects period configuration and validates calendar ranges before persistence. */
-import { beforeEach,expect,it,vi } from "vitest"
+import { afterEach,beforeEach,expect,it,vi } from "vitest"
 vi.mock("@/auth",()=>({auth:vi.fn()}))
 vi.mock("@/lib/effective-permissions",()=>({getEffectivePermissions:vi.fn()}))
 vi.mock("@/lib/audit",()=>({getAuditContext:vi.fn(()=>({ipAddress:null,userAgent:null,requestMethod:"POST",requestPath:"/api/timesheet-periods",requestId:null}))}))
@@ -11,6 +11,8 @@ import {GET,PATCH,POST} from "./route"
 
 const payload={name:"October 2026",startDate:"2026-10-01",endDate:"2026-10-31",submissionDeadline:"2099-11-05T17:00:00.000Z",managerGraceDays:3,reminderDays:3}
 beforeEach(()=>{
+  vi.useFakeTimers({toFake:["Date"]})
+  vi.setSystemTime(new Date("2026-10-17T12:00:00.000Z"))
   vi.resetAllMocks()
   vi.mocked(auth).mockResolvedValue({user:{email:"admin@example.com"}} as never)
   vi.mocked(getEffectivePermissions).mockResolvedValue({role:"admin",permissions:{manage_timesheet_periods:true}} as never)
@@ -19,6 +21,7 @@ beforeEach(()=>{
   vi.mocked(createTimesheetPeriod).mockResolvedValue({id:"period",...payload,submissionDeadline:payload.submissionDeadline,createdBy:"admin@example.com",createdAt:"2026-10-17T00:00:00.000Z"})
   vi.mocked(updateTimesheetPeriod).mockResolvedValue({id:"period",...payload,submissionDeadline:payload.submissionDeadline,createdBy:"admin@example.com",createdAt:"2026-10-17T00:00:00.000Z"})
 })
+afterEach(()=>vi.useRealTimers())
 it("lets signed-in actors view configured periods without scheduling for patrons",async()=>{
   vi.mocked(getEffectivePermissions).mockResolvedValue({role:"contractor",permissions:{}} as never)
   expect((await GET(new Request("http://localhost/api/timesheet-periods"))).status).toBe(200)
