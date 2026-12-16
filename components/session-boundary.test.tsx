@@ -7,8 +7,11 @@ import {fireEvent,render,screen,waitFor} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {afterEach,expect,it,vi} from "vitest"
 vi.mock("./sign-out-button",()=>({SignOutButton:()=> <button>Sign out</button>}))
+vi.mock("@/app/actions",()=>({reauthenticateAction:vi.fn(async()=>{})}))
 import {SessionBoundary} from "./session-boundary"
 import {WindowSurface} from "./window-surface"
+import {reauthenticateAction} from "@/app/actions"
+import {SESSION_EXPIRED_EVENT} from "@/lib/session-policy"
 afterEach(()=>vi.unstubAllGlobals())
 /** @param seconds - Remaining idle seconds. @returns Synthetic authoritative server deadlines. */
 function deadlines(seconds=1800){const now=Date.now();return{serverTime:new Date(now).toISOString(),expiresAt:new Date(now+seconds*1000).toISOString(),absoluteExpiresAt:new Date(now+8*3600000).toISOString()}}
@@ -45,6 +48,17 @@ it("removes private content and requires sign-in when the server rejects the ses
   const expired=vi.fn();render(<SessionBoundary onExpired={expired}><p>Private work</p></SessionBoundary>)
   await waitFor(()=>expect(expired).toHaveBeenCalledOnce())
   expect(screen.queryByText("Private work")).not.toBeInTheDocument()
+  expect(screen.getByRole("heading",{name:"Session expired"})).toBeVisible()
+  await userEvent.click(screen.getByRole("button",{name:"Sign in again"}))
+  expect(reauthenticateAction).toHaveBeenCalledOnce()
+})
+it("shows the sign-in action immediately when an API request reports an expired session",async()=>{
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json(deadlines())))
+  render(<SessionBoundary><button>Extract entries</button></SessionBoundary>)
+  expect(await screen.findByRole("button",{name:"Extract entries"})).toBeVisible()
+  fireEvent(window,new Event(SESSION_EXPIRED_EVENT))
+  expect(await screen.findByRole("button",{name:"Sign in again"})).toBeVisible()
+  expect(screen.queryByRole("button",{name:"Extract entries"})).not.toBeInTheDocument()
 })
 it("blocks stale controls on verification failure and provides a retry",async()=>{
   vi.stubGlobal("fetch",vi.fn(async()=>Response.json({error:"Unavailable"},{status:503})))

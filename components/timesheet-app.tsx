@@ -79,6 +79,7 @@ import { Button } from "@/components/ui/button"
 import { apiPath } from "@/lib/paths"
 import { invalidateClientData, readClientData } from "@/lib/client-data-cache"
 import { reportClientFailure } from "@/lib/client-error-report"
+import {SESSION_EXPIRED_EVENT} from "@/lib/session-policy"
 import type {
   AccessStatus,
   EntryStatus,
@@ -626,6 +627,7 @@ export function TimesheetApp({
       body: JSON.stringify(transcriptDraftId?{id:transcriptDraftId,entries:parsed,periodId}:{ entries: parsed,periodId }),
     })
     const data = await res.json()
+    if(res.status===401)window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
       if (!res.ok) throw Object.assign(new Error(`${data.error ?? "Failed to save entries."}${data.reference?` Reference: ${data.reference}`:""}`),{code:data.code})
     if(!Array.isArray(data.entries)||data.entries.length===0||data.entries.some((entry:TimeEntry)=>!entry.id))throw new Error("The server did not confirm saved timesheet entries. Refresh the timesheet before trying again.")
     setEntries((prev) => [...data.entries, ...prev])

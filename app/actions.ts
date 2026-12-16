@@ -113,9 +113,19 @@ async function clearAuthCookies() {
  *
  * @returns A promise that resolves after the sign-out flow is started.
  */
-export async function signOutAction() {
+async function endAuthSession() {
   try{await signOut({ redirect: false })}
   catch{console.error("[auth] Server logout could not be confirmed; clearing browser session cookies.")}
   finally{await clearAuthCookies()}
+}
+
+export async function signOutAction() {
+  await endAuthSession()
   redirect("/")
+}
+
+/** Clears a stale session and returns to the Tanovo sign-in page. */
+export async function reauthenticateAction() {
+  await endAuthSession()
+  redirect(basePath)
 }

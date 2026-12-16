@@ -7,9 +7,29 @@ import { fireEvent,render,screen,waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach,expect,it,vi } from "vitest"
 import { NoteInput } from "./note-input"
+import { SESSION_EXPIRED_EVENT } from "@/lib/session-policy"
 afterEach(()=>vi.unstubAllGlobals())
 const period={id:"10000000-0000-4000-8000-000000000001",name:"Current period",startDate:"2026-01-01",endDate:"2026-12-31"}
 function periodResponse(){return new Response(JSON.stringify({periods:[period]}))}
+it("signals reauthentication when extraction gets a 401 response",async()=>{
+  const request=vi.fn(async(input:string|URL|Request)=>{
+    const url=String(input)
+    if(url.includes("timesheet-periods"))return periodResponse()
+    if(url.includes("/api/parse"))return Response.json({error:"Your session expired."},{status:401})
+    return Response.json({projects:[]})
+  })
+  const expired=vi.fn()
+  window.addEventListener(SESSION_EXPIRED_EVENT,expired,{once:true})
+  try{
+    vi.stubGlobal("fetch",request)
+    render(<NoteInput initialMode="notes" onParsed={()=>{}}/>)
+    await waitFor(()=>expect(screen.getByRole("combobox",{name:"Entry timesheet period"})).toHaveValue(period.id))
+    fireEvent.change(screen.getByRole("textbox",{name:"Time worked notes"}),{target:{value:"Worked on a test project"}})
+    await userEvent.click(screen.getByRole("button",{name:"Extract entries"}))
+    await waitFor(()=>expect(expired).toHaveBeenCalledOnce())
+    expect(screen.queryByRole("region",{name:"Extracted timesheet preview"})).not.toBeInTheDocument()
+  }finally{window.removeEventListener(SESSION_EXPIRED_EVENT,expired)}
+})
 it("loads and extracts a synthetic Teams transcript scoped to the signed-in account",async()=>{
   const transcript="Synthetic Teams transcript: Own Person worked 2 hours on Sample Project."
   const request=vi.fn(async(input:string|URL|Request)=>{

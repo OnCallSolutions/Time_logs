@@ -6,6 +6,7 @@
 export const SESSION_IDLE_SECONDS = 30 * 60
 export const SESSION_MAX_SECONDS = 8 * 60 * 60
 export const SESSION_WARNING_SECONDS = 2 * 60
+export const SESSION_EXPIRED_EVENT = "tanovo:session-expired"
 export type AppSessionState = { expiresAt:string; absoluteExpiresAt:string }
 /**
  * Computes expiration boundaries without trusting a client clock or timestamp.

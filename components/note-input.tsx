@@ -14,6 +14,7 @@ import { apiPath } from "@/lib/paths"
 import type { ParsedEntry } from "@/lib/types"
 import { TeamsTranscriptConnect } from "@/components/teams-transcript-connect"
 import { splitTranscriptIntoChunks } from "@/lib/transcript-chunks"
+import {SESSION_EXPIRED_EVENT} from "@/lib/session-policy"
 
 type EntryPeriod={id:string;name:string;startDate:string;endDate:string}
 type EntryProject={id:string;name:string;description:string}
@@ -188,6 +189,7 @@ export function NoteInput({
             body:JSON.stringify({notes:part.text,periodId:selectedPeriod.id}),
           })
         }
+        if(res.status===401){window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));return}
         if(res.status===504){
           const smallerParts=splitTranscriptIntoChunks(part.text,Math.max(350,Math.floor(part.text.length*0.6)))
           if(smallerParts.length>1){

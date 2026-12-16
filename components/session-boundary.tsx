@@ -8,14 +8,15 @@ import {useCallback,useEffect,useLayoutEffect,useRef,useState,type ReactNode} fr
 import {WindowSurface} from "./window-surface"
 import {Button} from "./ui/button"
 import {SignOutButton} from "./sign-out-button"
-import {apiPath,basePath} from "@/lib/paths"
+import {reauthenticateAction} from "@/app/actions"
+import {apiPath} from "@/lib/paths"
 import {invalidateClientData} from "@/lib/client-data-cache"
-import {SESSION_WARNING_SECONDS,type AppSessionState} from "@/lib/session-policy"
+import {SESSION_EXPIRED_EVENT,SESSION_WARNING_SECONDS,type AppSessionState} from "@/lib/session-policy"
 
 /**
  * Applies idle warnings and prevents stale workspace display on browser restoration.
  * @param props.children - Existing role-aware app, retaining drafts during brief checks.
- * @param props.onExpired - Optional isolated-test callback instead of browser navigation.
+ * @param props.onExpired - Optional notification when the session expires.
  * @param props.accountEmail - Server-rendered principal, checked against restored sessions.
  * @returns JSX.Element with session privacy shield, warning and normal workspace.
  */
@@ -37,7 +38,7 @@ export function SessionBoundary({children,onExpired,accountEmail}:{children:Reac
     const timer=window.setTimeout(()=>setShowChecking(true),1200)
     return()=>window.clearTimeout(timer)
   },[covered,error])
-  const expire=useCallback(()=>{if(ended.current)return;ended.current=true;setExpired(true);invalidateClientData();if(onExpired)onExpired();else window.location.replace(`${basePath}?session=expired`)},[onExpired])
+  const expire=useCallback(()=>{if(ended.current)return;ended.current=true;setExpired(true);invalidateClientData();onExpired?.()},[onExpired])
   /**
    * Checks authenticated server deadlines or submits a throttled activity signal.
    * @param interactive - Explicit real input or a Stay signed in confirmation.
@@ -69,15 +70,24 @@ export function SessionBoundary({children,onExpired,accountEmail}:{children:Reac
     const resume=()=>{void check()}
     const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void check(dirty.current&&Date.now()-lastTouch.current>=60000)},15000)
     for(const name of ["pointerdown","keydown","wheel","touchstart"])window.addEventListener(name,activity,{passive:true})
+    window.addEventListener(SESSION_EXPIRED_EVENT,expire)
     document.addEventListener("visibilitychange",visible);window.addEventListener("pageshow",resume)
-    return()=>{mounted.current=false;window.clearInterval(timer);for(const name of ["pointerdown","keydown","wheel","touchstart"])window.removeEventListener(name,activity);document.removeEventListener("visibilitychange",visible);window.removeEventListener("pageshow",resume)}
-  },[check])
+    return()=>{mounted.current=false;window.clearInterval(timer);for(const name of ["pointerdown","keydown","wheel","touchstart"])window.removeEventListener(name,activity);window.removeEventListener(SESSION_EXPIRED_EVENT,expire);document.removeEventListener("visibilitychange",visible);window.removeEventListener("pageshow",resume)}
+  },[check,expire])
   useEffect(()=>{
     if(!state)return
     const tick=()=>{const left=Date.parse(state.expiresAt)-(Date.now()+clockOffset.current);setRemaining(Math.max(0,left));if(left<=0)expire()}
     tick();const timer=window.setInterval(tick,1000);return()=>window.clearInterval(timer)
   },[state,expire])
-  if(expired)return <p role="status" className="p-6">Session ended. Returning to sign in...</p>
+  if(expired)return <main className="flex min-h-dvh items-center justify-center bg-slate-50 p-6">
+    <section className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-sm" aria-labelledby="session-expired-title">
+      <h1 id="session-expired-title" className="text-xl font-semibold">Session expired</h1>
+      <p className="mt-3 text-sm text-slate-600">Your session ended. Sign in with Microsoft to continue.</p>
+      <form action={reauthenticateAction} onSubmit={()=>invalidateClientData()} className="mt-5">
+        <Button type="submit">Sign in again</Button>
+      </form>
+    </section>
+  </main>
   const hard=state&&Date.parse(state.absoluteExpiresAt)<=Date.parse(state.expiresAt)+1000
   return <>
     <div hidden={covered} inert={covered}>{children}</div>

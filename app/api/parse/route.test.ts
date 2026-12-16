@@ -53,6 +53,15 @@ it("refuses to extract display-only manager sample IDs",async()=>{
   expect(generateText).not.toHaveBeenCalled()
 })
 
+it("asks an expired caller to sign in before parsing notes",async()=>{
+  vi.mocked(auth).mockResolvedValue(null as never)
+  const response=await POST(new Request("http://localhost/api/parse",{method:"POST",body:JSON.stringify({notes:"Completed site inspection",periodId:"10000000-0000-4000-8000-000000000001"})}))
+  expect(response.status).toBe(401)
+  expect(response.headers.get("Cache-Control")).toBe("no-store")
+  expect(await response.json()).toMatchObject({error:expect.stringContaining("Sign in again")})
+  expect(generateText).not.toHaveBeenCalled()
+})
+
 it("previews dates outside the selected period for correction before saving",async()=>{
   vi.mocked(generateText).mockResolvedValue({output:{entries:[{contractor:"Own Person",date:"2026-11-01",hours:2,project:"Project",description:"Work",evidenceQuote:"Work",reviewFlags:[]}]}} as never)
   const response=await POST(new Request("http://localhost/api/parse",{method:"POST",body:JSON.stringify({notes:"2 hours on October 31",periodId:"10000000-0000-4000-8000-000000000001"})}))
