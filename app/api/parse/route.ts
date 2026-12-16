@@ -116,7 +116,7 @@ async function parseTimesheetNotes(req: Request) {
     if(Number(req.headers.get("content-length")??0)>MAX_REQUEST_BYTES)return Response.json({error:"Extraction request is too large."},{status:413})
     const session=await auth()
     const email = session?.user?.email
-    if (!email) return Response.json({error:"Forbidden."},{status:403})
+    if (!email) return Response.json({error:"Your session expired. Sign in again."},{status:401,headers:{"Cache-Control":"no-store"}})
     const access = await getEffectivePermissions(email)
     if (!access.permissions.create_entries) return Response.json({error:"Forbidden."},{status:403})
     const timesheetTestMode=canUseContractorTimesheetTestMode(email,access.role)
