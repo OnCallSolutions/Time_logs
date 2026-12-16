@@ -20,9 +20,21 @@ type EntryProject={id:string;name:string;description:string}
 type TranscriptEvidence={cueId:number;start:string;end:string;text:string}
 type TranscriptDraft={id:string;meetingDate:string;createdAt:string;entries:Array<{date:string|null;hours:number|null;project:string;description:string;evidence:TranscriptEvidence[];reviewFlags?:string[]}>}
 type TranscriptExtractionJob={id:string;meetingDate:string;status:"queued"|"processing"|"failed_final";attempts:number}
-type AiEntryInsight={evidenceQuote:string|null;reviewFlags:string[]}
+type AiEntryInsight={evidenceQuote:string|null;reviewFlags:string[];originalDate?:string|null}
 
 const reviewFlagLabels:Record<string,string>={contractor_needs_confirmation:"Confirm person",date_needs_confirmation:"Confirm date",hours_needs_confirmation:"Confirm hours",project_needs_confirmation:"Confirm project",evidence_unverified:"Check source evidence"}
+
+function previewWorkDate(date:string|null,period:EntryPeriod,preferredDate:string){
+  const defaultDate=preferredDate>=period.startDate&&preferredDate<=period.endDate?preferredDate:period.startDate
+  return date&&date>=period.startDate&&date<=period.endDate?date:defaultDate
+}
+
+function testProjectFromNotes(entry:{project:string;description:string;evidenceQuote?:string|null}){
+  const extracted=entry.project.trim()
+  const source=/^(general|unassigned|unknown)$/i.test(extracted)?entry.description.trim()||entry.evidenceQuote?.trim()||"":extracted
+  const name=source.replace(/\s+/g," ").replace(/[.!?]+$/,"").slice(0,110)
+  return name?(/^Test:\s/i.test(name)?name:`Test: ${name}`):"Unassigned"
+}
 
 /**
  * Captures messy time notes and sends them to the parser API.
@@ -58,6 +70,7 @@ export function NoteInput({
   const [newProjectName,setNewProjectName]=useState("")
   const [projectsError,setProjectsError]=useState("")
   const [projectsLoading,setProjectsLoading]=useState(!previewOnly)
+  const [timesheetTestMode,setTimesheetTestMode]=useState(false)
   const [hours,setHours]=useState("")
   const [description,setDescription]=useState("")
   const [manualEntries,setManualEntries]=useState<ParsedEntry[]>([])
@@ -114,6 +127,7 @@ export function NoteInput({
       const data=await response.json()
       if(!response.ok)throw new Error(data.error??"Assigned projects are unavailable.")
       const available:EntryProject[]=Array.isArray(data.projects)?data.projects:[]
+      setTimesheetTestMode(data.timesheetTestMode===true)
       setProjects(available)
       setProject(current=>available.some(item=>item.name===current)?current:available[0]?.name??"")
     }).catch(cause=>{if(!controller.signal.aborted)setProjectsError(cause instanceof Error?cause.message:"Assigned projects are unavailable.")}).finally(()=>{if(!controller.signal.aborted)setProjectsLoading(false)})
@@ -189,13 +203,13 @@ export function NoteInput({
         if(Array.isArray(data.entries))extracted.push(...data.entries as Array<ParsedEntry&AiEntryInsight&{date:string|null;hours:number|null}>)
         completedParts++
       }
-      const entries:ParsedEntry[]=extracted.map(entry=>({...entry,date:entry.date??"",hours:entry.hours??0,contractor:entry.contractor??"Unspecified"}))
+      const entries:ParsedEntry[]=extracted.map(entry=>({...entry,date:previewWorkDate(entry.date,selectedPeriod,workDate),hours:entry.hours??8,contractor:entry.contractor??"Unspecified",project:timesheetTestMode?testProjectFromNotes(entry):entry.project}))
     if (entries.length === 0) {
         setError("No time entries were found in those notes.")
       } else {
-        setAiEntryInsights(extracted.map(entry=>({evidenceQuote:entry.evidenceQuote??null,reviewFlags:entry.reviewFlags??[]})))
+        setAiEntryInsights(extracted.map(entry=>({evidenceQuote:entry.evidenceQuote??null,originalDate:entry.date&&(entry.date<selectedPeriod.startDate||entry.date>selectedPeriod.endDate)?entry.date:null,reviewFlags:[...new Set([...entry.reviewFlags??[],...(!entry.date||entry.date<selectedPeriod.startDate||entry.date>selectedPeriod.endDate?["date_needs_confirmation"]:[]),...(entry.hours===null?["hours_needs_confirmation"]:[])])]})))
         setProjectNamesFromNotes(entries.map(entry=>entry.project))
-        setParsedEntries(entries.map((entry,index)=>({...entry,date:entry.date??"",hours:entry.hours??0,contractor:entry.contractor??"Unspecified",project:aiProjectChoice==="__notes__"?entry.project:aiProjectChoice})))
+        setParsedEntries(entries.map(entry=>({...entry,project:aiProjectChoice==="__notes__"?entry.project:aiProjectChoice})))
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to parse notes.")
@@ -215,7 +229,7 @@ export function NoteInput({
     if(!parsedEntries.length||loading||previewOnly||!selectedPeriod)return
     setLoading(true);setError(null)
     try{
-      if(parsedEntries.some(entry=>!/^\d{4}-\d{2}-\d{2}$/.test(entry.date)||entry.date<selectedPeriod.startDate||entry.date>selectedPeriod.endDate))throw new Error(`Enter work dates within ${selectedPeriod.name} (${selectedPeriod.startDate}–${selectedPeriod.endDate}) before saving.`)
+      if(parsedEntries.some(entry=>!/^\d{4}-\d{2}-\d{2}$/.test(entry.date)||entry.date<selectedPeriod.startDate||entry.date>selectedPeriod.endDate))throw new Error(`Choose the matching timesheet period or edit work dates to fit ${selectedPeriod.name} (${selectedPeriod.startDate}–${selectedPeriod.endDate}) before saving.`)
       if(parsedEntries.some(entry=>!Number.isFinite(entry.hours)||entry.hours<0.25||entry.hours>24))throw new Error("Hours must be between 0.25 and 24 for every entry.")
       if(parsedEntries.some(entry=>!entry.contractor.trim()))throw new Error("Identify the person for every preview row before saving.")
       if(parsedEntries.some(entry=>!entry.project.trim()||/^(general|unassigned|unknown)$/i.test(entry.project.trim())))throw new Error("Choose a project for every preview row before saving.")
@@ -224,7 +238,7 @@ export function NoteInput({
       const known=new Set(assignedNames.keys())
       const projectNames=[...new Map(entriesToSave.map(entry=>[entry.project.toLocaleLowerCase(),entry.project])).values()]
       const missing=projectNames.filter(name=>!known.has(name.toLocaleLowerCase()))
-      if(missing.length&&!canCreateProjects)throw new Error(`These projects are not assigned to your account: ${missing.join(", ")}. Ask your manager to assign them.`)
+      if(missing.length&&!canCreateProjects&&!timesheetTestMode)throw new Error(`These projects are not assigned to your account: ${missing.join(", ")}. Ask your manager to assign them.`)
       for(const projectName of missing){
         const response=await fetch(apiPath("/api/projects"),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:projectName})})
         const data=await response.json()
@@ -265,10 +279,11 @@ export function NoteInput({
   }
 
   async function createProject(){
-    if(!canCreateProjects||!newProjectName.trim())return
+    if(!(canCreateProjects||timesheetTestMode)||!newProjectName.trim())return
     setLoading(true);setProjectsError("")
     try{
-      const response=await fetch(apiPath("/api/projects"),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:newProjectName.trim()})})
+      const name=timesheetTestMode&&!canCreateProjects?testProjectFromNotes({project:newProjectName,description:""}):newProjectName.trim()
+      const response=await fetch(apiPath("/api/projects"),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name})})
       const data=await response.json()
       if(!response.ok)throw new Error(data.error??"Unable to create project.")
       if(data.project){setProjects(previous=>[...previous.filter(item=>item.id!==data.project.id),data.project]);setProject(data.project.name)}
@@ -332,7 +347,7 @@ export function NoteInput({
           <header className="flex items-center justify-between gap-3 border-b border-sky-100 bg-sky-50 px-3 py-2"><div><h3 className="text-sm font-semibold">Meeting transcript proposals</h3><p className="text-xs text-slate-600">Private drafts from your attributed Teams speech. Review and save before they enter your timesheet.</p></div><span className="text-xs tabular-nums text-slate-600">{transcriptDrafts.length} pending</span></header>
           {transcriptDraftsError?<p role="alert" className="p-3 text-sm text-red-800">{transcriptDraftsError}</p>:<>
             {transcriptExtractionJobs.map(job=><div key={job.id} className={`flex flex-wrap items-center justify-between gap-3 border-b px-3 py-2 text-sm ${job.status==="failed_final"?"border-red-200 bg-red-50 text-red-900":"border-slate-100 text-slate-700"}`}><span>{job.status==="failed_final"?`AI could not process the meeting from ${job.meetingDate} after ${job.attempts} attempts.`:`AI is preparing suggestions from the meeting on ${job.meetingDate}.`}</span>{job.status==="failed_final"&&<Button type="button" size="sm" variant="outline" onClick={async()=>{const response=await fetch(apiPath("/api/teams/transcripts/drafts"),{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({id:job.id,status:"retry"})});if(response.ok)setTranscriptExtractionJobs(previous=>previous.map(item=>item.id===job.id?{...item,status:"queued",attempts:0}:item));else setTranscriptDraftsError("Unable to retry transcript processing. Refresh and try again.")}}>Retry</Button>}</div>)}
-            {transcriptDrafts.length===0&&transcriptExtractionJobs.length===0?<p className="p-3 text-sm text-slate-600">No transcript proposals are waiting for review.</p>:transcriptDrafts.length>0&&<ul className="divide-y divide-slate-100">{transcriptDrafts.map(draft=><li key={draft.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2"><span className="text-sm">Meeting {draft.meetingDate} · {draft.entries.length} proposed {draft.entries.length===1?"entry":"entries"}</span><div className="flex gap-2"><Button type="button" size="sm" variant="outline" onClick={()=>{setActiveTranscriptDraftId(draft.id);setActiveTranscriptEvidence(draft.entries.map(entry=>entry.evidence??[]));setAiEntryInsights(draft.entries.map(entry=>({evidenceQuote:null,reviewFlags:entry.reviewFlags??[]})));setParsedEntries(draft.entries.map(entry=>({contractor:"Self",date:entry.date??"",hours:entry.hours??0,project:entry.project,description:entry.description})));setProjectNamesFromNotes(draft.entries.map(entry=>entry.project));setNotes("");setError(null)}}>Review proposal</Button><Button type="button" size="sm" variant="ghost" onClick={async()=>{const response=await fetch(apiPath("/api/teams/transcripts/drafts"),{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({id:draft.id,status:"dismissed"})});if(response.ok)setTranscriptDrafts(previous=>previous.filter(item=>item.id!==draft.id));else setTranscriptDraftsError("Unable to dismiss this proposal. Refresh and retry.")}}>Dismiss</Button></div></li>)}</ul>}
+            {transcriptDrafts.length===0&&transcriptExtractionJobs.length===0?<p className="p-3 text-sm text-slate-600">No transcript proposals are waiting for review.</p>:transcriptDrafts.length>0&&<ul className="divide-y divide-slate-100">{transcriptDrafts.map(draft=><li key={draft.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2"><span className="text-sm">Meeting {draft.meetingDate} · {draft.entries.length} proposed {draft.entries.length===1?"entry":"entries"}</span><div className="flex gap-2"><Button type="button" size="sm" variant="outline" onClick={()=>{const defaultDate=selectedPeriod&&workDate>=selectedPeriod.startDate&&workDate<=selectedPeriod.endDate?workDate:selectedPeriod?.startDate??workDate;setActiveTranscriptDraftId(draft.id);setActiveTranscriptEvidence(draft.entries.map(entry=>entry.evidence??[]));setAiEntryInsights(draft.entries.map(entry=>({evidenceQuote:null,originalDate:entry.date&&selectedPeriod&&(entry.date<selectedPeriod.startDate||entry.date>selectedPeriod.endDate)?entry.date:null,reviewFlags:[...new Set([...entry.reviewFlags??[],...(!entry.date||selectedPeriod&&(entry.date<selectedPeriod.startDate||entry.date>selectedPeriod.endDate)?["date_needs_confirmation"]:[]),...(entry.hours===null?["hours_needs_confirmation"]:[])])]})));setParsedEntries(draft.entries.map(entry=>({contractor:"Self",date:selectedPeriod?previewWorkDate(entry.date,selectedPeriod,workDate):entry.date??defaultDate,hours:entry.hours??8,project:timesheetTestMode?testProjectFromNotes(entry):entry.project,description:entry.description})));setProjectNamesFromNotes(draft.entries.map(entry=>timesheetTestMode?testProjectFromNotes(entry):entry.project));setNotes("");setError(null)}}>Review proposal</Button><Button type="button" size="sm" variant="ghost" onClick={async()=>{const response=await fetch(apiPath("/api/teams/transcripts/drafts"),{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({id:draft.id,status:"dismissed"})});if(response.ok)setTranscriptDrafts(previous=>previous.filter(item=>item.id!==draft.id));else setTranscriptDraftsError("Unable to dismiss this proposal. Refresh and retry.")}}>Dismiss</Button></div></li>)}</ul>}
           </>}
         </section>
       </>}
@@ -343,9 +358,9 @@ export function NoteInput({
           <label className="grid gap-1 text-xs font-medium text-slate-700">Assigned project<select required value={project} onChange={event=>setProject(event.target.value)} disabled={projectsLoading||projects.length===0} className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm"><option value="">{projectsLoading?"Loading assigned projects…":"Select an assigned project"}</option>{projects.map(item=><option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
           <label className="grid gap-1 text-xs font-medium text-slate-700">Hours<input required type="number" min="0.25" max="24" step="0.25" value={hours} onChange={event=>setHours(event.target.value)} placeholder="e.g. 7.5" className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm"/></label>
           <label className="grid gap-1 text-xs font-medium text-slate-700 sm:col-span-2 xl:col-span-1">Work description<input maxLength={1000} value={description} onChange={event=>setDescription(event.target.value)} placeholder="What work was completed?" className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm"/></label>
-          <div className="flex flex-wrap items-end gap-2 sm:col-span-2 xl:col-span-4"><Button type="submit" variant="outline" disabled={!selectedPeriod||periodsLoading||!!periodsError||!project}><Plus className="size-4"/>Add to timesheet</Button>{projects.length===0&&!projectsLoading&&<span className="text-xs text-orange-900">Your manager must assign a project before you can log time.</span>}</div>
+          <div className="flex flex-wrap items-end gap-2 sm:col-span-2 xl:col-span-4"><Button type="submit" variant="outline" disabled={!selectedPeriod||periodsLoading||!!periodsError||!project}><Plus className="size-4"/>Add to timesheet</Button>{projects.length===0&&!projectsLoading&&<span className="text-xs text-orange-900">{timesheetTestMode?"Extract notes to create a project from the work described there.":"Your manager must assign a project before you can log time."}</span>}</div>
         </form>
-        {canCreateProjects&&<form className="mt-2 flex flex-wrap items-end gap-2 border-l-2 border-sky-500 bg-sky-50/60 px-3 py-2" onSubmit={event=>{event.preventDefault();void createProject()}}><label className="grid gap-1 text-xs font-medium text-slate-700">Create a project<input maxLength={120} value={newProjectName} onChange={event=>setNewProjectName(event.target.value)} className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm" placeholder="New project"/></label><Button type="submit" size="sm" variant="outline" disabled={loading||!newProjectName.trim()}><Plus className="size-4"/>Create project</Button></form>}
+        {(canCreateProjects||timesheetTestMode)&&<form className="mt-2 flex flex-wrap items-end gap-2 border-l-2 border-sky-500 bg-sky-50/60 px-3 py-2" onSubmit={event=>{event.preventDefault();void createProject()}}><label className="grid gap-1 text-xs font-medium text-slate-700">Create a project<input maxLength={120} value={newProjectName} onChange={event=>setNewProjectName(event.target.value)} className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm" placeholder="New project"/></label><Button type="submit" size="sm" variant="outline" disabled={loading||!newProjectName.trim()}><Plus className="size-4"/>Create project</Button></form>}
         {projectsError&&<p role="status" className="mt-2 text-xs text-orange-900">{projectsError}</p>}
         {manualEntries.length>0&&<div className="mt-3 overflow-hidden rounded-md border border-sky-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-sky-50 px-3 py-2"><p className="text-sm font-semibold">Entries to save <span className="text-slate-600">({manualEntries.length})</span></p><Button type="button" onClick={()=>void saveManualEntries()} disabled={loading}>{loading?<Loader2 className="size-4 animate-spin"/>:<Sparkles className="size-4"/>}{loading?"Saving…":"Save entries"}</Button></div>
@@ -421,13 +436,14 @@ export function NoteInput({
       </div>
       {parsedEntries.length>0&&<section aria-label="Extracted timesheet preview" className="mt-4 overflow-hidden rounded-md border border-sky-200 bg-white">
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-sky-50 px-3 py-2"><h3 className="text-sm font-semibold">Extracted preview <span className="font-normal text-slate-600">({parsedEntries.length})</span></h3><Button type="button" disabled={loading} onClick={()=>void saveParsedEntries()}>{loading?<Loader2 className="size-4 animate-spin"/>:<Plus className="size-4"/>}{loading?"Saving…":"Save entries"}</Button></header>
+        <p className="border-b border-sky-100 px-3 py-2 text-xs text-slate-700">Missing or out-of-period dates use a date in the selected period; missing time uses 8 hours. Review these editable values before saving to {selectedPeriod?.name??"a configured timesheet"}.</p>
         <ul className="max-h-96 divide-y divide-slate-100 overflow-y-auto overscroll-contain">{parsedEntries.map((entry,index)=><li key={index} className="grid gap-2 px-3 py-2 sm:grid-cols-[minmax(8rem,1fr)_9rem_6rem_minmax(10rem,2fr)]">
           <label className="grid min-w-0 gap-1 text-[11px] font-medium text-slate-600">Person<input aria-label={"Person for entry "+(index+1)} maxLength={120} value={entry.contractor} onChange={event=>setParsedEntries(previous=>previous.map((item,row)=>row===index?{...item,contractor:event.target.value}:item))} className="h-8 min-w-0 rounded border border-slate-300 px-2 text-sm font-normal text-slate-950"/></label>
           <label className="grid gap-1 text-[11px] font-medium text-slate-600">Work date<input aria-label={"Work date for entry "+(index+1)} type="date" min={selectedPeriod?.startDate} max={selectedPeriod?.endDate} value={entry.date} onChange={event=>setParsedEntries(previous=>previous.map((item,row)=>row===index?{...item,date:event.target.value}:item))} className="h-8 min-w-0 rounded border border-slate-300 px-2 text-sm font-normal text-slate-950"/></label>
           <label className="grid gap-1 text-[11px] font-medium text-slate-600">Hours<input aria-label={"Hours for entry "+(index+1)} type="number" min="0.25" max="24" step="0.25" value={entry.hours||""} onChange={event=>setParsedEntries(previous=>previous.map((item,row)=>row===index?{...item,hours:Number(event.target.value)}:item))} className="h-8 min-w-0 rounded border border-slate-300 px-2 text-sm font-normal text-slate-950"/></label>
           <label className="grid min-w-0 gap-1 text-[11px] font-medium text-slate-600">Project<input aria-label={"Project for entry "+(index+1)} maxLength={120} value={entry.project} onChange={event=>setParsedEntries(previous=>previous.map((item,row)=>row===index?{...item,project:event.target.value}:item))} className="h-8 min-w-0 rounded border border-slate-300 px-2 text-sm font-normal text-slate-950"/></label>
           <label className="grid gap-1 text-[11px] font-medium text-slate-600 sm:col-span-4">Work description<textarea aria-label={"Description for entry "+(index+1)} maxLength={1000} value={entry.description} onChange={event=>setParsedEntries(previous=>previous.map((item,row)=>row===index?{...item,description:event.target.value}:item))} rows={2} className="min-w-0 rounded border border-slate-300 px-2 py-1 text-sm font-normal text-slate-950"/></label>
-          {!!aiEntryInsights[index]?.reviewFlags.length&&<p className="sm:col-span-4 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-950"><strong>Needs confirmation:</strong> {aiEntryInsights[index].reviewFlags.map(flag=>reviewFlagLabels[flag]??flag).join(" · ")}</p>}
+          {!!aiEntryInsights[index]?.reviewFlags.length&&<p className="sm:col-span-4 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-950"><strong>Needs confirmation:</strong> {aiEntryInsights[index].reviewFlags.map(flag=>reviewFlagLabels[flag]??flag).join(" · ")}{aiEntryInsights[index].originalDate?` · Note date ${aiEntryInsights[index].originalDate} was outside this period; a date in the selected period was filled in for testing.`:""}</p>}
           {aiEntryInsights[index]?.evidenceQuote&&<details className="sm:col-span-4 border-l-2 border-emerald-400 bg-emerald-50/60 px-2 py-1.5 text-xs text-slate-700"><summary className="cursor-pointer font-medium">Source note</summary><p className="mt-1">“{aiEntryInsights[index].evidenceQuote}”</p></details>}
           {activeTranscriptEvidence[index]?.length>0&&<details className="sm:col-span-3 border-l-2 border-sky-300 bg-sky-50/70 px-2 py-1.5 text-xs text-slate-700"><summary className="cursor-pointer font-medium">Transcript evidence · {activeTranscriptEvidence[index].length} cue{activeTranscriptEvidence[index].length===1?"":"s"}</summary><ul className="mt-2 grid gap-2">{activeTranscriptEvidence[index].map(cue=><li key={cue.cueId} className="border-t border-sky-100 pt-1.5"><time className="font-mono text-[11px] text-slate-500">{cue.start}–{cue.end}</time><p className="mt-0.5">“{cue.text}”</p></li>)}</ul></details>}
         </li>)}</ul>

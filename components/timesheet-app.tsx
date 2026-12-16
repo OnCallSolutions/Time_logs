@@ -627,7 +627,9 @@ export function TimesheetApp({
     })
     const data = await res.json()
       if (!res.ok) throw Object.assign(new Error(`${data.error ?? "Failed to save entries."}${data.reference?` Reference: ${data.reference}`:""}`),{code:data.code})
-    setEntries((prev) => [...(data.entries ?? []), ...prev])
+    if(!Array.isArray(data.entries)||data.entries.length===0||data.entries.some((entry:TimeEntry)=>!entry.id))throw new Error("The server did not confirm saved timesheet entries. Refresh the timesheet before trying again.")
+    setEntries((prev) => [...data.entries, ...prev])
+    setInitialTimesheetPeriod(periodId)
     setSyncError(null)
       }catch(cause){showTrackedFailure(cause,"entry.create",transcriptDraftId?"/api/teams/transcripts/drafts":"/api/entries",undefined,"POST");throw cause
     }finally{invalidateEntriesCache();pendingEntryWrites.current--;entryReadEpoch.current++}

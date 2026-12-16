@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getManagedAccessUser } from "@/lib/db"
 import { getAccountLifecycle } from "@/lib/access-lifecycle-store"
 import {
+  canUseContractorTimesheetTestMode,
   getConfiguredAccessUsers,
   getEffectiveUserRole,
   isAllowedEmail,
@@ -27,6 +28,7 @@ const accessEnvKeys = [
   "WORKER_EMAILS",
   "ALLOWED_EMAILS",
   "CONTRACTOR_EMAILS",
+  "TANOVO_TIMESHEET_TEST_MODE",
 ]
 
 /**
@@ -54,6 +56,16 @@ describe("access resolution", () => {
     await expect(getEffectiveUserRole("supplier@example.com")).resolves.toBe("contractor")
     await expect(getEffectiveUserRole("staff@example.com")).resolves.toBe("employee")
     await expect(getEffectiveUserRole("unknown@example.com")).resolves.toBeNull()
+  })
+  it("limits temporary timesheet testing to allowlisted contractors when switched on",()=>{
+    process.env.ALLOWED_EMAILS="supplier@example.com"
+    process.env.CONTRACTOR_EMAILS="vendor@example.com"
+    expect(canUseContractorTimesheetTestMode("supplier@example.com","contractor")).toBe(false)
+    process.env.TANOVO_TIMESHEET_TEST_MODE="true"
+    expect(canUseContractorTimesheetTestMode("SUPPLIER@example.com","contractor")).toBe(true)
+    expect(canUseContractorTimesheetTestMode("vendor@example.com","contractor")).toBe(true)
+    expect(canUseContractorTimesheetTestMode("other@example.com","contractor")).toBe(false)
+    expect(canUseContractorTimesheetTestMode("supplier@example.com","admin")).toBe(false)
   })
   it("scheduled cutoff overrides an environment allowlist",async()=>{
     process.env.CONTRACTOR_EMAILS="supplier@example.com"

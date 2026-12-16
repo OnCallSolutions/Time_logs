@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { auth } from "@/auth"
 import { getEffectivePermissions } from "@/lib/effective-permissions"
-import { getEffectiveUserRole } from "@/lib/access"
+import { canUseContractorTimesheetTestMode, getEffectiveUserRole } from "@/lib/access"
 import { actorRoster,employeeRoster } from "@/lib/collaboration"
 import { createTimeProject, deleteUnusedTimeProject, isManagerProjectManager, listManagerTimeProjectAssignmentHistory, listManagerTimeProjectAssignments, listManagerTimeProjects, listManagerWorkforceEmails, listTimeProjectAssignmentHistory, listTimeProjectAssignments, listTimeProjects, mergeTimeProjectInto, setTimeProjectActive, setTimeProjectAssignment, setTimeProjectAssignmentStatus } from "@/lib/db"
 import { getAuditContext } from "@/lib/audit"
@@ -9,6 +9,7 @@ import { resolvePatronManager } from "@/lib/submission-reviewer"
 import { withOperationalCapture } from "@/lib/api-outcome-capture"
 
 export const runtime="nodejs"
+const TEST_PROJECT_DESCRIPTION="Temporary project derived from contractor notes for timesheet testing."
 
 async function currentAccess(){
   const email=(await auth())?.user?.email?.toLowerCase()??null
@@ -35,7 +36,7 @@ async function getProjects(){
       (user.role==="employee"||user.role==="contractor")&&(organizationWide||managerTeam.has(user.email.toLowerCase()))||
       ((user.role==="manager"||user.role==="account_manager")&&assignedManagers.has(user.email.toLowerCase()))
     )).map(user=>({email:user.email,displayName:user.displayName,role:user.role})):[]
-    return Response.json({projects,assignments,assignmentHistory,patrons},{headers:{"Cache-Control":"no-store"}})
+    return Response.json({projects,assignments,assignmentHistory,patrons,timesheetTestMode:canUseContractorTimesheetTestMode(access.email,access.role)},{headers:{"Cache-Control":"no-store"}})
   }catch{
     return Response.json({error:"Unable to load assigned projects."},{status:500})
   }
@@ -45,9 +46,11 @@ async function createProject(req:Request){
   try{
     const access=await currentAccess()
     if(!access)return Response.json({error:"Unauthorized."},{status:401})
-    const mayCreate=(access.role==="admin"||access.role==="manager"||access.role==="account_manager")&&access.permissions.manage_projects||((access.role==="contractor"||access.role==="employee")&&access.permissions.create_projects)
+    const testMode=canUseContractorTimesheetTestMode(access.email,access.role)
+    const mayCreate=(access.role==="admin"||access.role==="manager"||access.role==="account_manager")&&access.permissions.manage_projects||((access.role==="contractor"||access.role==="employee")&&access.permissions.create_projects)||testMode
     if(!mayCreate)return Response.json({error:"A manager must grant you project-creation permission first."},{status:403})
     const body=z.object({name:z.string().trim().min(1).max(120),description:z.string().trim().max(500).default(""),initialAssignmentEmails:z.array(z.string().email()).max(200).default([])}).strict().parse(await req.json())
+    if(testMode&&!access.permissions.create_projects&&!/^Test:\s+\S/i.test(body.name))return Response.json({error:"Temporary timesheet projects must start with Test:."},{status:403})
     if(body.initialAssignmentEmails.length&&!(access.role==="admin"||access.role==="manager"||access.role==="account_manager")||body.initialAssignmentEmails.length&&!access.permissions.manage_projects)return Response.json({error:"Only project managers can assign people during creation."},{status:403})
     const uniqueEmails=[...new Set(body.initialAssignmentEmails.map(email=>email.toLowerCase()))]
     const eligible=new Set(uniqueEmails.length?(await employeeRoster()).map(user=>user.email.toLowerCase()):[])
@@ -58,9 +61,20 @@ async function createProject(req:Request){
     }
     const assignCreator=access.role==="contractor"||access.role==="employee"
     const manager=assignCreator?await resolvePatronManager(access.email):null
+    const projectInput={name:body.name,description:testMode&&/^Test:\s+\S/i.test(body.name)?TEST_PROJECT_DESCRIPTION:body.description}
     const project=manager
-      ?await createTimeProject({name:body.name,description:body.description},access.email,getAuditContext(req),assignCreator,manager.email,uniqueEmails)
-      :await createTimeProject({name:body.name,description:body.description},access.email,getAuditContext(req),assignCreator,undefined,uniqueEmails)
+      ?await createTimeProject(projectInput,access.email,getAuditContext(req),assignCreator,manager.email,uniqueEmails)
+      :await createTimeProject(projectInput,access.email,getAuditContext(req),assignCreator,undefined,uniqueEmails)
+    if(!project&&testMode&&/^Test:\s+\S/i.test(body.name)){
+      const existing=(await listTimeProjects(false)).find(item=>item.name.toLocaleLowerCase()===body.name.toLocaleLowerCase()&&item.description===TEST_PROJECT_DESCRIPTION)
+      if(existing){
+        const context=getAuditContext(req)
+        await setTimeProjectAssignment(existing.id,access.email,true,access.email,context)
+        await setTimeProjectAssignmentStatus(existing.id,access.email,"active",access.email,context)
+        const assigned=(await listTimeProjects(false,access.email)).find(item=>item.id===existing.id)
+        if(assigned)return Response.json({project:assigned},{status:200})
+      }
+    }
     if(!project)return Response.json({error:"A project with that name already exists."},{status:409})
     return Response.json({project},{status:201})
   }catch(error){

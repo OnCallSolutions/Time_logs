@@ -46,6 +46,14 @@ export function getAllowedEmails() {
   ])]
 }
 
+/** Temporary, explicit contractor test switch. Only emails on the existing allowlist qualify. */
+export function canUseContractorTimesheetTestMode(email:string|null|undefined,role:UserRole|null):boolean{
+  return process.env.TANOVO_TIMESHEET_TEST_MODE==="true"
+    &&role==="contractor"
+    &&!!email
+    &&getAllowedEmails().includes(normalizeEmail(email))
+}
+
 /**
  * Returns the configured email list for a specific app role.
  *
