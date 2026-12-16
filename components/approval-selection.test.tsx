@@ -50,6 +50,7 @@ it("returns the whole timesheet but marks only the selected entry rejected",asyn
   const updated=vi.fn()
   const correctionDeadline="2099-11-06T12:00:00.000Z"
   const correctionDueAt=correctionDeadline
+  const localCorrectionDeadline=new Intl.DateTimeFormat("sv-SE",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}).format(new Date(correctionDeadline)).replace(" ","T")
   const request=vi.fn(async(url:unknown,_init?:RequestInit)=>String(url).includes("timesheet-periods")?Response.json({periods:[{id:"period",name:"October",startDate:"2026-10-01",endDate:"2026-10-31",submissionDeadline:"2099-11-02T17:00:00.000Z",exceptionResolutionDeadline:correctionDeadline}]}):Response.json({entries:[{...first,status:"rejected"},{...second,status:"draft"}]}))
   vi.stubGlobal("fetch",request)
   render(<ApprovalSelection entries={[first,second]} {...props} onUpdated={updated}/> )
@@ -60,7 +61,7 @@ it("returns the whole timesheet but marks only the selected entry rejected",asyn
   await user.click(screen.getByRole("button",{name:"Return one timesheet"}))
   await user.click(screen.getByRole("radio",{name:/Mark Project 2026-10-09 as rejected/}))
   await user.type(screen.getByLabelText("Timesheet return reason"),"Correct the hours")
-  await waitFor(()=>expect(screen.getByLabelText("Correction deadline")).toHaveValue("2099-11-06T07:00"))
+  await waitFor(()=>expect(screen.getByLabelText("Correction deadline")).toHaveValue(localCorrectionDeadline))
   expect(request.mock.calls.some(([url])=>!String(url).includes("timesheet-periods"))).toBe(false)
   await user.click(screen.getByRole("button",{name:"Return timesheet"}))
   await waitFor(()=>expect(updated).toHaveBeenCalledTimes(2))
