@@ -8,11 +8,13 @@ vi.mock("@/lib/account-identities",()=>({listAccountIdentities:vi.fn(async()=>[]
 vi.mock("ai", () => ({ generateText: vi.fn(), Output: { object: vi.fn() } }))
 vi.mock("@/auth", () => ({ auth: vi.fn() }))
 vi.mock("@/lib/effective-permissions", () => ({ getEffectivePermissions: vi.fn() }))
+vi.mock("@/lib/access",()=>({canUseContractorTimesheetTestMode:vi.fn()}))
 vi.mock("@/lib/db",()=>({listTimeProjects:vi.fn(async()=>[]),listTimesheetPeriods:vi.fn()}))
 vi.mock("@/lib/api-rate-limit",()=>({checkApiRateLimit:vi.fn(async()=>({allowed:true,hits:1}))}))
 import { generateText } from "ai"
 import { auth } from "@/auth"
 import { getEffectivePermissions } from "@/lib/effective-permissions"
+import { canUseContractorTimesheetTestMode } from "@/lib/access"
 import { checkApiRateLimit } from "@/lib/api-rate-limit"
 import { listTimeProjects, listTimesheetPeriods } from "@/lib/db"
 import { resolvePermissions } from "@/lib/permissions"
@@ -20,6 +22,7 @@ import { POST } from "./route"
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(canUseContractorTimesheetTestMode).mockReturnValue(false)
   vi.mocked(auth).mockResolvedValue({ user: { email: "own@example.com", name: "Own Person" } } as never)
   vi.mocked(getEffectivePermissions).mockResolvedValue({ role: "contractor", permissions: resolvePermissions("contractor") })
   vi.mocked(listTimesheetPeriods).mockResolvedValue([{id:"10000000-0000-4000-8000-000000000001",name:"October 2026",startDate:"2026-10-01",endDate:"2026-10-31"}] as never)
@@ -50,11 +53,20 @@ it("refuses to extract display-only manager sample IDs",async()=>{
   expect(generateText).not.toHaveBeenCalled()
 })
 
-it("rejects AI dates outside the selected configured period before they can be saved",async()=>{
+it("previews dates outside the selected period for correction before saving",async()=>{
   vi.mocked(generateText).mockResolvedValue({output:{entries:[{contractor:"Own Person",date:"2026-11-01",hours:2,project:"Project",description:"Work",evidenceQuote:"Work",reviewFlags:[]}]}} as never)
   const response=await POST(new Request("http://localhost/api/parse",{method:"POST",body:JSON.stringify({notes:"2 hours on October 31",periodId:"10000000-0000-4000-8000-000000000001"})}))
-  expect(response.status).toBe(422)
+  expect(response.status).toBe(200)
+  expect((await response.json()).entries[0]).toMatchObject({date:"2026-11-01",reviewFlags:expect.arrayContaining(["date_needs_confirmation"])})
   expect(generateText).toHaveBeenCalledOnce()
+})
+
+it("asks for a project derived from notes for allowlisted contractor test timesheets",async()=>{
+  vi.mocked(canUseContractorTimesheetTestMode).mockReturnValue(true)
+  vi.mocked(generateText).mockResolvedValue({output:{entries:[{contractor:"Own Person",date:null,hours:null,project:"Acme website",description:"Inspected the Acme website",evidenceQuote:"Inspected the Acme website",reviewFlags:[]}]}} as never)
+  const response=await POST(new Request("http://localhost/api/parse",{method:"POST",body:JSON.stringify({notes:"Inspected the Acme website",periodId:"10000000-0000-4000-8000-000000000001"})}))
+  expect(response.status).toBe(200)
+  expect(vi.mocked(generateText).mock.calls[0][0].system).toContain("derive a concise project or workstream name from the work topic in the notes")
 })
 
 it("keeps a concrete meeting decision when hours and date are missing",async()=>{
@@ -93,7 +105,7 @@ it("grounds transcript drafts in concrete actions and leaves missing fields for 
   expect(prompt).toContain("This is a personal timesheet for Own Person")
   expect(prompt).toContain("Omit all rows from other speakers")
   expect(prompt).toContain("hypotheticals")
-  expect(prompt).toContain("Never apply a default 8-hour day")
+  expect(prompt).toContain("editable 8-hour default")
   expect(prompt).toContain("the action, the thing worked on, and the stated outcome or purpose")
   expect(vi.mocked(generateText).mock.calls[0][0].prompt).toContain("<source_notes>")
 })

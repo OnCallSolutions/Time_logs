@@ -123,7 +123,7 @@ it("lets the patron review and save a Teams proposal as an ordinary draft",async
   expect(screen.getByRole("region",{name:"Extracted timesheet preview"})).toBeVisible()
   await user.click(screen.getByText(/Transcript evidence · 1 cue/))
   expect(await screen.findByText(/Worked on field service for two hours/)).toBeVisible()
-  await user.type(screen.getByLabelText("Work date for entry 1"),"2026-10-17")
+  fireEvent.change(screen.getByLabelText("Work date for entry 1"),{target:{value:"2026-10-17"}})
   await user.click(screen.getByRole("button",{name:"Save entries"}))
   expect(onParsed).toHaveBeenCalledWith([expect.objectContaining({date:"2026-10-17",project:"Field service",hours:2,description:"Site inspection"})],period.id,"10000000-0000-4000-8000-000000000002")
   expect(request).not.toHaveBeenCalledWith("/tanovo-time/api/teams/transcripts/drafts",expect.objectContaining({method:"PATCH",body:JSON.stringify({id:"10000000-0000-4000-8000-000000000002",status:"saved"})}))
@@ -222,8 +222,34 @@ it("shows uncertainty flags and source grounding before a patron saves extracted
   vi.stubGlobal("fetch",request);render(<NoteInput onParsed={()=>{}}/>);const user=userEvent.setup()
   await user.click(screen.getByRole("button",{name:"AI notes"}));await user.type(screen.getByRole("textbox",{name:"Time worked notes"}),"We discussed a possible task.");await user.click(screen.getByRole("button",{name:"Extract entries"}))
   expect((await screen.findByText("Needs confirmation:")).parentElement).toHaveTextContent(/Confirm date.*Confirm hours.*Confirm project.*Check source evidence/)
-  expect(screen.getByLabelText("Work date for entry 1")).toHaveValue("")
-  expect(screen.getByRole("spinbutton",{name:"Hours for entry 1"})).toHaveValue(null)
+  expect((screen.getByLabelText("Work date for entry 1") as HTMLInputElement).value).toMatch(/^2026-\d{2}-\d{2}$/)
+  expect(screen.getByRole("spinbutton",{name:"Hours for entry 1"})).toHaveValue(8)
+})
+it("saves editable date and eight-hour defaults into the selected timesheet",async()=>{
+  const onParsed=vi.fn(async()=>{})
+  const request=vi.fn(async(input:string|URL|Request)=>String(input).includes("timesheet-periods")?periodResponse():String(input).includes("/api/projects")?Response.json({projects:[{id:"p1",name:"Field service",description:""}]}):Response.json({entries:[{contractor:"Own Person",date:null,hours:null,project:"Field service",description:"Site inspection",evidenceQuote:"Site inspection",reviewFlags:["date_needs_confirmation","hours_needs_confirmation"]}]}))
+  vi.stubGlobal("fetch",request);render(<NoteInput onParsed={onParsed}/>);const user=userEvent.setup()
+  await user.click(screen.getByRole("button",{name:"AI notes"}))
+  await user.type(screen.getByRole("textbox",{name:"Time worked notes"}),"Site inspection")
+  await user.click(screen.getByRole("button",{name:"Extract entries"}))
+  const date=(await screen.findByLabelText("Work date for entry 1") as HTMLInputElement).value
+  expect(date>=period.startDate&&date<=period.endDate).toBe(true)
+  expect(screen.getByRole("spinbutton",{name:"Hours for entry 1"})).toHaveValue(8)
+  await user.click(screen.getByRole("button",{name:"Save entries"}))
+  expect(onParsed).toHaveBeenCalledWith([expect.objectContaining({date,hours:8,project:"Field service"})],period.id)
+})
+it("fills an out-of-period note date so a patron can save and edit it later",async()=>{
+  const onParsed=vi.fn(async()=>{})
+  const request=vi.fn(async(input:string|URL|Request)=>String(input).includes("timesheet-periods")?periodResponse():String(input).includes("/api/projects")?Response.json({projects:[{id:"p1",name:"Field service",description:""}]}):Response.json({entries:[{contractor:"Own Person",date:"2027-01-04",hours:3,project:"Field service",description:"Site inspection",reviewFlags:["date_needs_confirmation"]}]}))
+  vi.stubGlobal("fetch",request);render(<NoteInput onParsed={onParsed}/>);const user=userEvent.setup()
+  await user.click(screen.getByRole("button",{name:"AI notes"}))
+  await user.type(screen.getByRole("textbox",{name:"Time worked notes"}),"Site inspection on January 4")
+  await user.click(screen.getByRole("button",{name:"Extract entries"}))
+  const previewDate=(await screen.findByLabelText("Work date for entry 1") as HTMLInputElement).value
+  expect(previewDate>=period.startDate&&previewDate<=period.endDate).toBe(true)
+  expect(screen.getByText("Needs confirmation:").parentElement).toHaveTextContent("Note date 2027-01-04 was outside this period")
+  await user.click(screen.getByRole("button",{name:"Save entries"}))
+  expect(onParsed).toHaveBeenCalledWith([expect.objectContaining({date:previewDate,hours:3})],period.id)
 })
 it("previews AI-discovered projects and creates them only after the user saves",async()=>{
   const onParsed=vi.fn(async()=>{})
@@ -244,6 +270,30 @@ it("previews AI-discovered projects and creates them only after the user saves",
   await user.click(screen.getByRole("button",{name:"Save entries"}))
   expect(request).toHaveBeenCalledWith("/tanovo-time/api/projects",expect.objectContaining({method:"POST",body:JSON.stringify({name:"Edited project"})}))
   expect(onParsed).toHaveBeenCalledWith([expect.objectContaining({project:"Edited project"})],period.id)
+})
+
+it("derives a temporary project from the note and creates it when an allowlisted contractor saves",async()=>{
+  const onParsed=vi.fn(async()=>{})
+  let projectReads=0
+  const projectName="Test: Inspected the Acme website"
+  const request=vi.fn(async(input:string|URL|Request,init?:RequestInit)=>{
+    const url=String(input)
+    if(url.includes("timesheet-periods"))return periodResponse()
+    if(url.endsWith("/api/projects")&&init?.method==="POST")return Response.json({project:{id:"new-id",name:projectName,description:""}},{status:201})
+    if(url.includes("/api/parse"))return Response.json({entries:[{contractor:"Self",date:null,hours:null,project:"Unassigned",description:"Inspected the Acme website.",evidenceQuote:"Inspected the Acme website.",reviewFlags:[]}]})
+    projectReads++
+    return Response.json({projects:projectReads===1?[]:[{id:"new-id",name:projectName,description:""}],timesheetTestMode:true})
+  })
+  vi.stubGlobal("fetch",request);render(<NoteInput onParsed={onParsed}/>);const user=userEvent.setup()
+  await user.click(screen.getByRole("button",{name:"AI notes"}))
+  await user.type(screen.getByRole("textbox",{name:"Time worked notes"}),"Inspected the Acme website")
+  await user.click(screen.getByRole("button",{name:"Extract entries"}))
+  expect(await screen.findByRole("textbox",{name:"Project for entry 1"})).toHaveValue(projectName)
+  expect(screen.getByRole("spinbutton",{name:"Hours for entry 1"})).toHaveValue(8)
+  expect(request).not.toHaveBeenCalledWith("/tanovo-time/api/projects",expect.objectContaining({method:"POST"}))
+  await user.click(screen.getByRole("button",{name:"Save entries"}))
+  await waitFor(()=>expect(onParsed).toHaveBeenCalledWith([expect.objectContaining({project:projectName,hours:8,date:expect.stringMatching(/^2026-\d{2}-\d{2}$/)})],period.id))
+  expect(request).toHaveBeenCalledWith("/tanovo-time/api/projects",expect.objectContaining({method:"POST",body:JSON.stringify({name:projectName})}))
 })
 it("does not attempt project creation for unauthorized AI notes",async()=>{
   const onParsed=vi.fn(async()=>{})

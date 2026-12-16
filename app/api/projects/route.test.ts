@@ -1,13 +1,14 @@
 import { beforeEach,expect,it,vi } from "vitest"
 vi.mock("@/auth",()=>({auth:vi.fn()}))
 vi.mock("@/lib/effective-permissions",()=>({getEffectivePermissions:vi.fn()}))
-vi.mock("@/lib/access",()=>({getEffectiveUserRole:vi.fn()}))
+vi.mock("@/lib/access",()=>({getEffectiveUserRole:vi.fn(),canUseContractorTimesheetTestMode:vi.fn()}))
 vi.mock("@/lib/collaboration",()=>({actorRoster:vi.fn(async()=>[]),employeeRoster:vi.fn()}))
 vi.mock("@/lib/audit",()=>({getAuditContext:vi.fn(()=>({ipAddress:null,userAgent:"test",requestMethod:"POST",requestPath:"/api/projects",requestId:"test"}))}))
 vi.mock("@/lib/db",()=>({createTimeProject:vi.fn(),deleteUnusedTimeProject:vi.fn(),isManagerProjectManager:vi.fn().mockResolvedValue(true),listManagerTimeProjectAssignmentHistory:vi.fn().mockResolvedValue([]),listManagerTimeProjectAssignments:vi.fn().mockResolvedValue([]),listManagerTimeProjects:vi.fn().mockResolvedValue([]),listManagerWorkforceEmails:vi.fn().mockResolvedValue([]),listTimeProjectAssignmentHistory:vi.fn().mockResolvedValue([]),listTimeProjectAssignments:vi.fn().mockResolvedValue([]),listTimeProjects:vi.fn(),mergeTimeProjectInto:vi.fn(),setTimeProjectActive:vi.fn(),setTimeProjectAssignment:vi.fn(),setTimeProjectAssignmentStatus:vi.fn()}))
 vi.mock("@/lib/submission-reviewer",()=>({resolvePatronManager:vi.fn(async()=>null)}))
 import { auth } from "@/auth"
 import { getEffectivePermissions } from "@/lib/effective-permissions"
+import { canUseContractorTimesheetTestMode } from "@/lib/access"
 import { actorRoster,employeeRoster } from "@/lib/collaboration"
 import { createTimeProject,isManagerProjectManager,listManagerTimeProjectAssignmentHistory,listManagerTimeProjectAssignments,listManagerTimeProjects,listManagerWorkforceEmails,listTimeProjectAssignmentHistory,listTimeProjectAssignments,listTimeProjects,mergeTimeProjectInto,setTimeProjectActive,setTimeProjectAssignment,setTimeProjectAssignmentStatus } from "@/lib/db"
 import { resolvePatronManager } from "@/lib/submission-reviewer"
@@ -16,6 +17,7 @@ import { GET,PATCH,POST } from "./route"
 
 beforeEach(()=>{
   vi.resetAllMocks()
+  vi.mocked(canUseContractorTimesheetTestMode).mockReturnValue(false)
   vi.mocked(resolvePatronManager).mockResolvedValue(null)
   vi.mocked(isManagerProjectManager).mockResolvedValue(true)
   vi.mocked(listManagerWorkforceEmails).mockResolvedValue([])
@@ -60,6 +62,52 @@ it("denies contractor project creation until a manager grants the dedicated righ
   const response=await POST(new Request("http://localhost/api/projects",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"New Project"})}))
   expect(response.status).toBe(403)
   expect(createTimeProject).not.toHaveBeenCalled()
+})
+
+it("creates and assigns a note-derived test project for an allowlisted contractor in test mode",async()=>{
+  vi.mocked(auth).mockResolvedValue({user:{email:"contractor@example.com"}} as never)
+  vi.mocked(getEffectivePermissions).mockResolvedValue({role:"contractor",permissions:resolvePermissions("contractor")} as never)
+  vi.mocked(canUseContractorTimesheetTestMode).mockReturnValue(true)
+  const project={id:"10000000-0000-4000-8000-000000000002",name:"Test: Acme redesign",description:"",active:true,createdBy:"contractor@example.com",createdAt:"2026-01-01T00:00:00.000Z",updatedAt:"2026-01-01T00:00:00.000Z"}
+  vi.mocked(createTimeProject).mockResolvedValue(project)
+  const response=await POST(new Request("http://localhost/api/projects",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:project.name})}))
+  expect(response.status).toBe(201)
+  expect(createTimeProject).toHaveBeenCalledWith({name:project.name,description:"Temporary project derived from contractor notes for timesheet testing."},"contractor@example.com",expect.anything(),true,undefined,[])
+})
+
+it("does not use test mode to create or self-assign ordinary projects",async()=>{
+  vi.mocked(auth).mockResolvedValue({user:{email:"contractor@example.com"}} as never)
+  vi.mocked(getEffectivePermissions).mockResolvedValue({role:"contractor",permissions:resolvePermissions("contractor")} as never)
+  vi.mocked(canUseContractorTimesheetTestMode).mockReturnValue(true)
+  const response=await POST(new Request("http://localhost/api/projects",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Real customer project"})}))
+  expect(response.status).toBe(403)
+  expect(createTimeProject).not.toHaveBeenCalled()
+  expect(setTimeProjectAssignment).not.toHaveBeenCalled()
+})
+
+it("assigns an existing note-derived test project when another contractor created it",async()=>{
+  vi.mocked(auth).mockResolvedValue({user:{email:"contractor@example.com"}} as never)
+  vi.mocked(getEffectivePermissions).mockResolvedValue({role:"contractor",permissions:resolvePermissions("contractor")} as never)
+  vi.mocked(canUseContractorTimesheetTestMode).mockReturnValue(true)
+  const project={id:"10000000-0000-4000-8000-000000000002",name:"Test: Acme redesign",description:"Temporary project derived from contractor notes for timesheet testing.",active:true,createdBy:"another@example.com",createdAt:"2026-01-01T00:00:00.000Z",updatedAt:"2026-01-01T00:00:00.000Z"}
+  vi.mocked(createTimeProject).mockResolvedValue(null)
+  vi.mocked(listTimeProjects).mockResolvedValue([project])
+  const response=await POST(new Request("http://localhost/api/projects",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:project.name})}))
+  expect(response.status).toBe(200)
+  expect(setTimeProjectAssignment).toHaveBeenCalledWith(project.id,"contractor@example.com",true,"contractor@example.com",expect.anything())
+  expect(setTimeProjectAssignmentStatus).toHaveBeenCalledWith(project.id,"contractor@example.com","active","contractor@example.com",expect.anything())
+  expect((await response.json()).project).toMatchObject({id:project.id,name:project.name})
+})
+
+it("does not self-assign a pre-existing project without the temporary test marker",async()=>{
+  vi.mocked(auth).mockResolvedValue({user:{email:"contractor@example.com"}} as never)
+  vi.mocked(getEffectivePermissions).mockResolvedValue({role:"contractor",permissions:resolvePermissions("contractor")} as never)
+  vi.mocked(canUseContractorTimesheetTestMode).mockReturnValue(true)
+  vi.mocked(createTimeProject).mockResolvedValue(null)
+  vi.mocked(listTimeProjects).mockResolvedValue([{id:"10000000-0000-4000-8000-000000000002",name:"Test: Acme redesign",description:"Existing managed project",active:true,createdBy:"manager@example.com",createdAt:"2026-01-01T00:00:00.000Z",updatedAt:"2026-01-01T00:00:00.000Z"}])
+  const response=await POST(new Request("http://localhost/api/projects",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Test: Acme redesign"})}))
+  expect(response.status).toBe(409)
+  expect(setTimeProjectAssignment).not.toHaveBeenCalled()
 })
 
 it("allows project creation after manager-granted create_projects permission",async()=>{
