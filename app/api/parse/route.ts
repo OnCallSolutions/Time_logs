@@ -176,7 +176,7 @@ async function parseTimesheetNotes(req: Request) {
       providerOptions: getAiProviderOptions("timesheetExtraction"),
       reasoning: "medium",
       output: Output.object({ schema }),
-      abortSignal: AbortSignal.timeout(40_000),
+      abortSignal: AbortSignal.timeout(50_000),
       maxRetries: 0,
       maxOutputTokens: 8_000,
       system: extractionInstructions,
@@ -211,7 +211,7 @@ async function parseTimesheetNotes(req: Request) {
   } catch (err) {
     if(err instanceof RequestTooLargeError)return Response.json({error:"Extraction request is too large."},{status:413})
     if(err instanceof z.ZodError||err instanceof SyntaxError)return Response.json({error:"Enter notes and select a valid configured timesheet period."},{status:400})
-    if(err instanceof Error&&err.name==="TimeoutError")return Response.json({error:"This transcript section took too long. It will be retried in smaller pieces automatically."},{status:504})
+    if(err instanceof Error&&err.name==="TimeoutError")return Response.json({error:"This transcript section timed out.",code:"EXTRACTION_TIMEOUT"},{status:504})
     const message = err instanceof Error ? err.message : String(err)
     const cause=err&&typeof err==="object"&&"cause" in err?(err as {cause?:unknown}).cause:undefined
     const causeMessage=cause instanceof Error?cause.message:typeof cause==="string"?cause:JSON.stringify(cause??"")

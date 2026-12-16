@@ -176,14 +176,13 @@ export function NoteInput({
         }
         if(res.status===504){
           const smallerParts=splitTranscriptIntoChunks(part.text,Math.max(350,Math.floor(part.text.length*0.6)))
-          if(part.text.length>700&&smallerParts.length>1){
+          if(smallerParts.length>1){
             pending.unshift(...smallerParts.map(text=>({text})))
             totalParts+=smallerParts.length-1
             setExtractionProgress(`This section is taking longer. Retrying it as ${smallerParts.length} smaller parts…`)
             continue
           }
-          const timeoutData=await res.json().catch(()=>({}))
-          throw new Error(timeoutData.error??`Transcript part ${completedParts+1} took too long. Try again in a moment.`)
+          throw new Error(`Transcript part ${completedParts+1} timed out even after smaller sections were tried. ${completedParts} of ${totalParts} parts completed. Try extraction again, or select a shorter passage.`)
         }
         const data=await res.json()
         if(!res.ok)throw new Error(data.error??`Could not process transcript part ${completedParts+1} of ${totalParts}.`)
